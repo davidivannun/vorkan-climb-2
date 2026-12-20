@@ -2065,6 +2065,7 @@ class MainActivity : ComponentActivity() {
         var skippedAnyExercise = false
         var exercise = 0
         var series = 1
+        var block = 1
         var phase = "ready"
         var secondsLeft = 0
         var lastBetweenCountdownBeep = -1
@@ -2128,6 +2129,7 @@ class MainActivity : ComponentActivity() {
         }, LinearLayout.LayoutParams(-1, dp(54)))
         fun current() = items.getJSONObject(exercise)
         fun count() = current().optInt("sets", 1).coerceAtLeast(1)
+        fun blockCount() = current().optInt("blocks", 1).coerceAtLeast(1)
         fun duration(key: String) = current().optInt(key, 0).coerceAtLeast(0)
         fun timed() = current().optString("mode") == "Tiempo"
         fun emom() = current().optString("type") == "EMOM"
@@ -2150,14 +2152,14 @@ class MainActivity : ComponentActivity() {
         fun display() {
             val e = current()
             heading.text = if (phase == "between") "DESCANSO ENTRE EJERCICIOS" else e.optString("name") + if (e.optString("edge").isNotBlank()) "\nRegleta: " + e.optString("edge") else ""
-            details.text = "Ejercicio ${exercise + 1}/${items.length()} · Serie $series/${count()}" +
+            details.text = "Ejercicio ${exercise + 1}/${items.length()} · Bloque $block/${blockCount()} · Serie $series/${count()}" +
                 (if (repeaters()) " · Repetición $repeaterNumber/${current().optInt("repeats", 1)}" else "") +
                 (if (emom()) " · Ronda $emomRound/${current().optInt("rounds", 1)}" else "") +
                 if (e.optString("weight").isNotBlank()) "\nLastre/asistencia: ${e.optString("weight")} kg" else ""
             if (phase == "between") details.text = "Ejercicio completado: ${exercise + 1}/${items.length()} · Siguiente: ${items.getJSONObject(exercise + 1).optString("name")}"
             val phaseColor = when (phase) {
                 "work", "ready", "next" -> Color.rgb(45, 190, 95)
-                "rest", "between" -> Color.rgb(235, 75, 75)
+                "rest", "between", "blockrest" -> Color.rgb(235, 75, 75)
                 else -> accentColor
             }
             heading.setTextColor(phaseColor)
@@ -2168,6 +2170,7 @@ class MainActivity : ComponentActivity() {
                 "work" -> e.optDouble("amount", 10.0).toInt().coerceAtLeast(1)
                 "rest" -> (if (repeaters() && repeaterNumber < current().optInt("repeats", 1)) current().optInt("offSeconds", 0) else duration("rest")).coerceAtLeast(1)
                 "between" -> duration("between").coerceAtLeast(1)
+                "blockrest" -> duration("blockRest").coerceAtLeast(1)
                 else -> 0
             }
             progressTrack.visibility = if (totalSeconds > 0) View.VISIBLE else View.GONE
@@ -2187,6 +2190,7 @@ class MainActivity : ComponentActivity() {
                 "work" -> if (emom()) "EMOM · RONDA CADA MINUTO" else if (repeaters()) "REPEATERS · COLGADO" else if (e.optBoolean("selfManaged")) "BLOQUE AUTOGESTIONADO" else "TRABAJO · SUSPENSIÓN / TIEMPO"
                 "rest" -> if (repeaters() && repeaterNumber < current().optInt("repeats", 1)) "REPEATERS · SUELTO" else "DESCANSO ENTRE SERIES"
                 "between" -> "DESCANSO ENTRE EJERCICIOS"
+                "blockrest" -> "DESCANSO ENTRE BLOQUES"
                 "next" -> "Descanso terminado. Prepárate para la siguiente serie"
                 "change" -> "Siguiente ejercicio preparado"
                 else -> "Entrenamiento completado"
@@ -2199,13 +2203,17 @@ class MainActivity : ComponentActivity() {
                 else -> "EN CURSO"
             }
             primary.isEnabled = phase in listOf("ready", "next", "change", "done")
-            secondary.visibility = if (phase in listOf("work", "rest", "between")) View.VISIBLE else View.GONE
+            secondary.visibility = if (phase in listOf("work", "rest", "between", "blockrest")) View.VISIBLE else View.GONE
             secondary.text = if (paused) "REANUDAR" else "PAUSAR"
             skipExercise.visibility = if (phase == "done") View.GONE else View.VISIBLE
         }
         fun advance() {
             if (series < count()) {
                 series++
+                phase = "next"
+            } else if (block < blockCount()) {
+                block++
+                series = 1
                 phase = "next"
             } else if (exercise < items.length() - 1) {
                 phase = "change"
@@ -2259,6 +2267,9 @@ class MainActivity : ComponentActivity() {
                                         series++
                                         repeaterNumber = 1
                                         beginTimer(current().optDouble("amount", 10.0).toInt(), "work")
+                                    } else if (block < blockCount()) {
+                                        if (duration("blockRest") > 0) beginTimer(duration("blockRest"), "blockrest")
+                                        else advance()
                                     } else advance()
                                 }
                             }
@@ -2268,8 +2279,10 @@ class MainActivity : ComponentActivity() {
                                 if (timed()) beginTimer(current().optDouble("amount", 10.0).toInt(), "work")
                                 else { phase = "next"; display() }
                             }
+                            "blockrest" -> { block++; series = 1; repeaterNumber = 1; phase = "next"; display() }
                             "between" -> {
                                 exercise++
+                                block = 1
                                 series = 1
                                 repeaterNumber = 1
                                 emomRound = 1
@@ -2289,12 +2302,15 @@ class MainActivity : ComponentActivity() {
                     emomRound = 1
                     if (timed()) beginTimer(current().optDouble("amount", 10.0).toInt(), "work")
                     else if (series < count()) beginTimer(duration("rest"), "rest")
+                    else if (block < blockCount()) {
+                        if (duration("blockRest") > 0) beginTimer(duration("blockRest"), "blockrest") else advance()
+                    }
                     else if (exercise < items.length() - 1) beginTimer(duration("between"), "between")
                     else { phase = "done"; display(); beep(true) }
                 }
                 "change" -> {
                     if (duration("between") > 0) beginTimer(duration("between"), "between")
-                    else { exercise++; series = 1; phase = "ready"; display() }
+                    else { exercise++; block = 1; series = 1; phase = "ready"; display() }
                 }
                 "done" -> {
                     if (!skippedAnyExercise) markTrainingCompleted(plan)
@@ -2308,6 +2324,7 @@ class MainActivity : ComponentActivity() {
                 stopTimer()
                 if (exercise < items.length() - 1) {
                     exercise++
+                    block = 1
                     series = 1
                     repeaterNumber = 1
                     emomRound = 1
