@@ -468,10 +468,17 @@ class MainActivity : ComponentActivity() {
     // Se reconocen marcadores del documento antes del importador genérico.
     private fun importDavidJanuary2027(text: String): Boolean {
         val normalized = text.uppercase().replace(Regex("\\s+"), " ")
-        if (!normalized.contains("ENERO 2027") ||
-            !normalized.contains("PROGRESSION CANTO 16") ||
-            !normalized.contains("SUBIDAS EN CAMPUS 5 CM") ||
-            !normalized.contains("BOLAS ROMAS")) return false
+        // PDFBox extrae la tabla por posiciones: los títulos de columna pueden
+        // intercalarse con los ejercicios y separar sus nombres entre líneas.
+        // Reconocer la plantilla por cabecera y días, no por frases completas.
+        val header = normalized.contains("ENERO 2027") &&
+            normalized.contains("DAVID") &&
+            normalized.contains("5 MIN ENTRE EJERCICIOS")
+        val sessions = Regex("""\\bMARTES\\b""").containsMatchIn(normalized) &&
+            Regex("""\\bJUEVES\\b""").containsMatchIn(normalized)
+        val equipment = normalized.contains("MULTIPRESA") &&
+            normalized.contains("CAMPUS") && normalized.contains("PROGRESSION")
+        if (!header || !sessions || !equipment) return false
         fun exercise(name: String, order: Int, sets: Int, amount: Int, mode: String,
                      rest: Int, blocks: Int = 1, blockRest: Int = 0,
                      edge: String = "", notes: String = "") = JSONObject()
