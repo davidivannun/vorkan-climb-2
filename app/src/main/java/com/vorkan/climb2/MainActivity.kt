@@ -2054,14 +2054,32 @@ class MainActivity : ComponentActivity() {
         trainingStore().writeText(plans.toString())
     }
 
+    private fun trainingDuration(seconds: Int): String =
+        if (seconds >= 60 && seconds % 60 == 0) (seconds / 60).toString() + " min" else "$seconds s"
+
+    private fun trainingUnit(e: JSONObject): String =
+        if (e.optString("mode") == "Tiempo") "s"
+        else if (e.optString("name").startsWith("TRAV", true)) "mov." else "rep."
+
+    private fun trainingNotes(e: JSONObject): String {
+        val raw = e.optString("instructions")
+        if (raw.contains("SER/", true) && e.optString("sourceTemplate") != "manual") {
+            return if (raw.contains("CONTRASTES", true)) "Por contrastes: concretar cargas con el entrenador."
+            else if (e.optBoolean("requiresReview")) "Confirmar la ejecución indicada: " + e.optString("name") else ""
+        }
+        return raw
+    }
+
     private fun trainingExerciseSummary(e: JSONObject): String {
-        val unit = if (e.optString("mode") == "Tiempo") " s" else if (e.optString("name").contains("Travesía", true)) " mov." else " rep."
         val blocks = e.optInt("blocks", 1)
-        return e.optString("name") + "\n" + e.optString("sets") + " × " + e.optString("amount") + unit +
-            " · Descanso series: " + e.optInt("rest") + " s" +
-            (if (blocks > 1) "\n" + blocks + " bloques · Descanso bloques: " + e.optInt("blockRest") + " s" else "") +
-            "\nDescanso entre ejercicios: " + e.optInt("between") + " s" +
-            (if (e.optString("instructions").isNotBlank()) "\n" + e.optString("instructions") else "") +
+        val notes = trainingNotes(e)
+        val order = e.optInt("order", 0)
+        return (if (order > 0) "$order. " else "") + e.optString("name") +
+            "\n" + e.optString("sets") + " series × " + e.optString("amount") + " " + trainingUnit(e) +
+            "\nDescanso series: " + trainingDuration(e.optInt("rest")) +
+            (if (blocks > 1) "\n" + blocks + " bloques · Descanso bloques: " + trainingDuration(e.optInt("blockRest")) else "") +
+            "\nDescanso entre ejercicios: " + trainingDuration(e.optInt("between")) +
+            (if (notes.isNotBlank()) "\n" + notes else "") +
             (if (e.optBoolean("requiresReview")) "\nPENDIENTE DE REVISIÓN" else "")
     }
 
@@ -2245,7 +2263,7 @@ class MainActivity : ComponentActivity() {
                 (if (repeaters()) " · Repetición $repeaterNumber/${current().optInt("repeats", 1)}" else "") +
                 (if (emom()) " · Ronda $emomRound/${current().optInt("rounds", 1)}" else "") +
                 if (e.optString("weight").isNotBlank()) "\nLastre/asistencia: ${e.optString("weight")} kg" else ""
-            if (e.optString("instructions").isNotBlank()) details.append("\n" + e.optString("instructions"))
+            if (trainingNotes(e).isNotBlank()) details.append("\n" + trainingNotes(e))
             if (phase == "between") details.text = "Ejercicio completado: ${exercise + 1}/${items.length()} · Siguiente: ${items.getJSONObject(exercise + 1).optString("name")}"
             val phaseColor = when (phase) {
                 "work", "ready", "next" -> Color.rgb(45, 190, 95)
@@ -2273,7 +2291,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val amount = e.optString("amount", "10")
-            clock.text = if ((phase == "ready" || phase == "next") && !timed()) "$amount REP." else
+            clock.text = if ((phase == "ready" || phase == "next") && !timed()) "$amount ${trainingUnit(e).uppercase()}" else
                 "%02d:%02d".format(secondsLeft / 60, secondsLeft % 60)
             status.text = when (phase) {
                 "ready" -> if (timed()) "Listo para iniciar las series automáticas" else "Haz las repeticiones y confirma al terminar"
@@ -2325,7 +2343,7 @@ class MainActivity : ComponentActivity() {
         val tick = object : Runnable {
             override fun run() {
                 if (stopped) return
-                if (!paused && phase in listOf("work", "rest", "between")) {
+                if (!paused && phase in listOf("work", "rest", "between", "blockrest")) {
                     val left = ((deadline - SystemClock.elapsedRealtime() + 999) / 1000).toInt().coerceAtLeast(0)
                     secondsLeft = left
                     // Aviso sonoro de los últimos diez segundos entre ejercicios.
@@ -2335,7 +2353,7 @@ class MainActivity : ComponentActivity() {
                     }
                     // Tres pitidos finales para trabajo y descanso entre series.
                     // El descanso ENTRE EJERCICIOS conserva sus diez pitidos actuales.
-                    if (phase in listOf("work", "rest") && left in 1..3 && left != lastWorkRestCountdownBeep) {
+                    if (phase in listOf("work", "rest", "blockrest") && left in 1..3 && left != lastWorkRestCountdownBeep) {
                         lastWorkRestCountdownBeep = left
                         runCatching { tone.startTone(ToneGenerator.TONE_SUP_PIP, 110) }
                     }
@@ -2359,8 +2377,8 @@ class MainActivity : ComponentActivity() {
                                         beginTimer(current().optDouble("amount", 10.0).toInt(), "work")
                                     } else if (block < blockCount()) {
                                         if (duration("blockRest") > 0) beginTimer(duration("blockRest"), "blockrest")
-                                        else advance()
-                                    } else advance()
+                                        else { block++; series = 1; repeaterNumber = 1; emomRound = 1; beginTimer(duration("amount").coerceAtLeast(1), "work") }
+                                    } else if (exercise < items.length() - 1) beginTimer(duration("between"), "between") else advance()
                                 }
                             }
                             "rest" -> {
@@ -2369,7 +2387,7 @@ class MainActivity : ComponentActivity() {
                                 if (timed()) beginTimer(current().optDouble("amount", 10.0).toInt(), "work")
                                 else { phase = "next"; display() }
                             }
-                            "blockrest" -> { block++; series = 1; repeaterNumber = 1; phase = "next"; display() }
+                            "blockrest" -> { block++; series = 1; repeaterNumber = 1; emomRound = 1; if (timed()) beginTimer(duration("amount").coerceAtLeast(1), "work") else { phase = "next"; display() } }
                             "between" -> {
                                 exercise++
                                 block = 1
