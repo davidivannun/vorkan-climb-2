@@ -484,13 +484,13 @@ class MainActivity : ComponentActivity() {
                     val stripper = com.tom_roush.pdfbox.text.PDFTextStripperByArea()
                     stripper.sortByPosition = true
                     // Coordinates normalized to the coach's reference page, not exercise values.
-                    val xs = floatArrayOf(16f,128f,248f,369f,490f,622f,752f)
-                    val ys = floatArrayOf(244f,293f,405f,480f,580f,690f,743f,794f)
+                    val xs = floatArrayOf(42f,121f,207f,292f,378f,470f,565f)
+                    val ys = floatArrayOf(185f,222f,296f,349f,417f,492f,528f,565f)
                     fun region(name: String, x: Float, y: Float, right: Float, bottom: Float) {
-                        stripper.addRegion(name, android.graphics.RectF(x*w/768f,y*h/1024f,right*w/768f,bottom*h/1024f))
+                        stripper.addRegion(name, android.graphics.RectF(x*w/595.2f,y*h/841.8f,right*w/595.2f,bottom*h/841.8f))
                     }
-                    region("header",0f,0f,768f,116f)
-                    region("warmup",0f,795f,768f,1024f)
+                    region("header",0f,0f,595.2f,100f)
+                    region("warmup",0f,575f,595.2f,841.8f)
                     for (r in 0..6) for (c in 0..5) region("r"+r+"c"+c,xs[c],ys[r],xs[c+1],ys[r+1])
                     stripper.extractRegions(page)
                     fun cell(name: String) = stripper.getTextForRegion(name).replace(Regex("""\s+""")," ").trim()
