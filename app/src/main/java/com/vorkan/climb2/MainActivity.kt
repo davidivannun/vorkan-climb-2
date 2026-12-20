@@ -499,7 +499,11 @@ class MainActivity : ComponentActivity() {
             .put(exercise("Travesía en 45°", 3, 4, 12, "Repeticiones", 120))
             .put(exercise("Subidas en campus 5 cm (sin juntar)", 4, 4, 1, "Repeticiones", 60, 2, 180, "5 cm", "Secuencia 1-2-3. Una subida por serie; verificar interpretación con el entrenador.").also { it.put("requiresReview", true) })
             .put(exercise("Dominadas en bolas romas azules", 5, 4, 4, "Repeticiones", 60, 2, 180, "Bolas romas azules"))
-        val plans = readTrainingPlans()
+        val plans = if (trainingStore().exists()) JSONArray(trainingStore().readText()) else JSONArray()
+        if (trainingStore().exists()) {
+            val backup = File(filesDir, "vorkan-training-plans-before-coach-" + System.currentTimeMillis() + ".json")
+            trainingStore().copyTo(backup)
+        }
         val key = "coach-david-enero-2027-"
         val filtered = JSONArray()
         for (i in 0 until plans.length()) {
@@ -513,12 +517,17 @@ class MainActivity : ComponentActivity() {
                 .put("exercises", items)
                 .put("sourceTemplate", "DAVID ENERO 2027"))
         }
+        val warmup = JSONArray()
+            .put(exercise("Travesía en 30°", 1, 4, 15, "Repeticiones", 60))
+            .put(exercise("Suspensiones en Progression canto 18 mm", 2, 6, 10, "Tiempo", 60, edge = "18 mm", notes = "Por contrastes; ajustar cargas con el entrenador."))
+            .put(exercise("Dominadas en barra", 3, 5, 4, "Repeticiones", 60, notes = "Por contrastes; ajustar cargas con el entrenador."))
+        addSession("CALENTAMIENTO OPCIONAL", key + "calentamiento", warmup)
         addSession("MARTES 5", key + "martes-5", tuesday)
         addSession("JUEVES 7", key + "jueves-7", thursday)
         trainingStore().writeText(filtered.toString())
         AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
             .setTitle("Entrenamientos del entrenador importados")
-            .setMessage("Martes 5: 4 ejercicios. Jueves 7: 5 ejercicios. Orden, series, bloques y descansos guardados. Campus requiere revisión de la secuencia 1-2-3. Calentamiento conservado en el PDF, no añadido automáticamente a las sesiones.")
+            .setMessage("Martes 5: 4 ejercicios. Jueves 7: 5 ejercicios. Orden, series, bloques y descansos guardados. Campus requiere revisión de la secuencia 1-2-3. Calentamiento disponible como entrenamiento independiente opcional.")
             .setPositiveButton("Ver entrenamientos") { _, _ -> showSavedTrainingPlans() }
             .show()
         return true
@@ -1865,6 +1874,11 @@ class MainActivity : ComponentActivity() {
                     if (kind[0] == "EMOM") { mode[0] = "Tiempo"; chooseMode.text = mode[0]; amountLabel.text = "SEGUNDOS POR RONDA (60)" ; amount.setText("60") }
                 }.show()
         }
+        val blocks = field("NÚMERO DE BLOQUES DE SERIES", original.optString("blocks", "1"))
+        val blockRest = field("DESCANSO ENTRE BLOQUES (SEGUNDOS)", original.optString("blockRest", "0"))
+        label("INDICACIONES DEL ENTRENADOR")
+        val instructions = EditText(this).apply { setTextColor(Color.WHITE); setText(original.optString("instructions")) }
+        panel.addView(instructions)
         val rest = field("DESCANSO ENTRE SERIES (SEGUNDOS)", original.optString("rest", "120"))
         val between = field("DESCANSO ENTRE EJERCICIOS (SEGUNDOS)", original.optString("between", "180"))
         val weight = field("LASTRE +KG / ASISTENCIA -KG (OPCIONAL)", original.optString("weight"))
@@ -1886,7 +1900,7 @@ class MainActivity : ComponentActivity() {
                 val roundsValue = rounds.text.toString().toIntOrNull()
                 val attemptsValue = attempts.text.toString().toIntOrNull()
                 val attemptRestValue = attemptRest.text.toString().toIntOrNull()
-                if (count == null || count < 1 || quantity == null || quantity <= 0.0 ||
+                if ((blocks.text.toString().toIntOrNull() ?: 0) < 1 || (blockRest.text.toString().toIntOrNull() ?: -1) < 0 || count == null || count < 1 || quantity == null || quantity <= 0.0 ||
                     restSeconds == null || restSeconds < 0 || betweenSeconds == null || betweenSeconds < 0 ||
                     (load.isNotBlank() && load.toDoubleOrNull() == null) ||
                     (isRepeater[0] && (cycles == null || cycles < 1 || off == null || off < 0)) ||
@@ -1895,7 +1909,11 @@ class MainActivity : ComponentActivity() {
                     (kind[0] == "Bloques" && (attemptRestValue == null || attemptRestValue < 0))) {
                     Toast.makeText(this, "Revisa series, cantidad, descansos y lastre", Toast.LENGTH_LONG).show()
                 } else {
-                    val entry = JSONObject()
+                    val entry = JSONObject(original.toString())
+                        .put("blocks", blocks.text.toString().toInt())
+                        .put("blockRest", blockRest.text.toString().toInt())
+                        .put("instructions", instructions.text.toString())
+                        .put("requiresReview", false)
                         .put("name", custom.text.toString().trim().ifBlank { chosen[0] })
                         .put("mode", mode[0])
                         .put("sets", count.toString())
@@ -1994,6 +2012,17 @@ class MainActivity : ComponentActivity() {
         trainingStore().writeText(plans.toString())
     }
 
+    private fun trainingExerciseSummary(e: JSONObject): String {
+        val unit = if (e.optString("mode") == "Tiempo") " s" else if (e.optString("name").contains("Travesía", true)) " mov." else " rep."
+        val blocks = e.optInt("blocks", 1)
+        return e.optString("name") + "\n" + e.optString("sets") + " × " + e.optString("amount") + unit +
+            " · Descanso series: " + e.optInt("rest") + " s" +
+            (if (blocks > 1) "\n" + blocks + " bloques · Descanso bloques: " + e.optInt("blockRest") + " s" else "") +
+            "\nDescanso entre ejercicios: " + e.optInt("between") + " s" +
+            (if (e.optString("instructions").isNotBlank()) "\n" + e.optString("instructions") else "") +
+            (if (e.optBoolean("requiresReview")) "\nPENDIENTE DE REVISIÓN" else "")
+    }
+
     private fun showSavedTrainingPlans() {
         val root = cloudPage("MIS ENTRENAMIENTOS")
         val plans = readTrainingPlans()
@@ -2042,8 +2071,7 @@ class MainActivity : ComponentActivity() {
                                 val items = plan.optJSONArray("exercises") ?: JSONArray()
                                 val lines = (0 until items.length()).map { j ->
                                     val e = items.getJSONObject(j)
-                                    e.optString("name") + " · " + e.optString("sets") + " x " +
-                                        e.optString("amount") + if (e.optString("mode") == "Tiempo") " s" else " rep."
+                                    trainingExerciseSummary(e)
                                 }
                                 AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                                     .setTitle(plan.optString("name"))
@@ -2175,6 +2203,7 @@ class MainActivity : ComponentActivity() {
                 (if (repeaters()) " · Repetición $repeaterNumber/${current().optInt("repeats", 1)}" else "") +
                 (if (emom()) " · Ronda $emomRound/${current().optInt("rounds", 1)}" else "") +
                 if (e.optString("weight").isNotBlank()) "\nLastre/asistencia: ${e.optString("weight")} kg" else ""
+            if (e.optString("instructions").isNotBlank()) details.append("\n" + e.optString("instructions"))
             if (phase == "between") details.text = "Ejercicio completado: ${exercise + 1}/${items.length()} · Siguiente: ${items.getJSONObject(exercise + 1).optString("name")}"
             val phaseColor = when (phase) {
                 "work", "ready", "next" -> Color.rgb(45, 190, 95)
