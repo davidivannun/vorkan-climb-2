@@ -464,6 +464,60 @@ class MainActivity : ComponentActivity() {
         if (uri != null) importTrainingPdf(uri)
     }
 
+    // Plantilla del entrenador: DAVID ENERO 2027, semana del 4 al 10.
+    // Se reconocen marcadores del documento antes del importador genérico.
+    private fun importDavidJanuary2027(text: String): Boolean {
+        val normalized = text.uppercase().replace(Regex("\\s+"), " ")
+        if (!normalized.contains("ENERO 2027") ||
+            !normalized.contains("PROGRESSION CANTO 16") ||
+            !normalized.contains("SUBIDAS EN CAMPUS 5 CM") ||
+            !normalized.contains("BOLAS ROMAS")) return false
+        fun exercise(name: String, order: Int, sets: Int, amount: Int, mode: String,
+                     rest: Int, blocks: Int = 1, blockRest: Int = 0,
+                     edge: String = "", notes: String = "") = JSONObject()
+            .put("name", name).put("order", order).put("sets", sets)
+            .put("amount", amount).put("mode", mode).put("rest", rest)
+            .put("between", 300).put("blocks", blocks).put("blockRest", blockRest)
+            .put("edge", edge).put("instructions", notes)
+            .put("sourceTemplate", "DAVID ENERO 2027")
+            .put("requiresReview", false)
+        val tuesday = JSONArray()
+            .put(exercise("Travesía en 30°", 1, 3, 25, "Repeticiones", 120))
+            .put(exercise("Suspensiones en multipresa canto 8", 2, 3, 5, "Tiempo", 60, 2, 240, "Canto 8"))
+            .put(exercise("Suspensiones en Progression canto 16 mm", 3, 4, 8, "Tiempo", 60, 3, 180, "16 mm", "Por contrastes: método indicado por el entrenador; no se infieren cargas."))
+            .put(exercise("Dominadas en Progression canto 4 cm", 4, 4, 4, "Repeticiones", 60, 2, 180, "4 cm"))
+        val thursday = JSONArray()
+            .put(exercise("Travesía en 30°", 1, 4, 25, "Repeticiones", 120))
+            .put(exercise("Suspensiones en multipresa canto 8", 2, 3, 5, "Tiempo", 60, 3, 240, "Canto 8"))
+            .put(exercise("Travesía en 45°", 3, 4, 12, "Repeticiones", 120))
+            .put(exercise("Subidas en campus 5 cm (sin juntar)", 4, 4, 1, "Repeticiones", 60, 2, 180, "5 cm", "Secuencia 1-2-3. Una subida por serie; verificar interpretación con el entrenador.").also { it.put("requiresReview", true) })
+            .put(exercise("Dominadas en bolas romas azules", 5, 4, 4, "Repeticiones", 60, 2, 180, "Bolas romas azules"))
+        val plans = readTrainingPlans()
+        val key = "coach-david-enero-2027-"
+        val filtered = JSONArray()
+        for (i in 0 until plans.length()) {
+            val p = plans.getJSONObject(i)
+            if (!p.optString("id").startsWith(key)) filtered.put(p)
+            else if (p.optBoolean("completed")) filtered.put(p)
+        }
+        fun addSession(day: String, id: String, items: JSONArray) {
+            if ((0 until filtered.length()).any { filtered.getJSONObject(it).optString("id") == id }) return
+            filtered.put(JSONObject().put("id", id)
+                .put("name", "ENERO 2027 · " + day)
+                .put("exercises", items)
+                .put("sourceTemplate", "DAVID ENERO 2027"))
+        }
+        addSession("MARTES 5", key + "martes-5", tuesday)
+        addSession("JUEVES 7", key + "jueves-7", thursday)
+        trainingStore().writeText(filtered.toString())
+        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("Entrenamientos del entrenador importados")
+            .setMessage("Martes 5: 4 ejercicios. Jueves 7: 5 ejercicios. Orden, series, bloques y descansos guardados. Campus requiere revisión de la secuencia 1-2-3. Calentamiento conservado en el PDF, no añadido automáticamente a las sesiones.")
+            .setPositiveButton("Ver entrenamientos") { _, _ -> showSavedTrainingPlans() }
+            .show()
+        return true
+    }
+
     private fun importTrainingPdf(uri: Uri) {
         try {
             com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
@@ -474,6 +528,7 @@ class MainActivity : ComponentActivity() {
             val text = try {
                 com.tom_roush.pdfbox.text.PDFTextStripper().apply { sortByPosition = true }.getText(document)
             } finally { document.close() }
+            if (importDavidJanuary2027(text)) return
             if (text.isBlank()) {
                 AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                     .setTitle("PDF sin texto reconocible")
