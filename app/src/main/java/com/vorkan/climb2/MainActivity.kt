@@ -464,20 +464,121 @@ class MainActivity : ComponentActivity() {
         if (uri != null) importTrainingPdf(uri)
     }
 
-    // Plantilla del entrenador: DAVID ENERO 2027, semana del 4 al 10.
-    // Se reconocen marcadores del documento antes del importador genérico.
-    private fun importCoachPdf(text: String): Boolean {
-        val header = Regex("""(?i)(ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)\s+(\d{4})""").find(text) ?: return false
-        if (!text.contains("DAVID", true) || !text.contains("ENTRE EJERCICIOS", true)) return false
-        // Never substitute a previously stored session for a newly selected PDF.
-        // Preserve the actual extracted source for review until the layout parser is validated.
-        val diagnostic = text
-        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-            .setTitle("PDF del entrenador · " + header.value)
-            .setMessage("Documento leído. La distribución de las columnas todavía requiere validación; no se crearán sesiones con datos inventados.\n\n" + diagnostic)
-            .setPositiveButton("Cerrar", null)
-            .show()
-        return true
+    private val selectCoachPdf = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importCoachPdf(uri)
+    }
+
+    private fun importCoachPdf(uri: Uri) {
+        try {
+            com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("No se pudo abrir el PDF")
+            require(bytes.size <= 15_000_000) { "PDF demasiado grande" }
+            val incoming = JSONArray()
+            val document = com.tom_roush.pdfbox.pdmodel.PDDocument.load(bytes)
+            try {
+                for (pageIndex in 0 until document.numberOfPages) {
+                    val page = document.getPage(pageIndex)
+                    val w = page.cropBox.width
+                    val h = page.cropBox.height
+                    require(page.rotation == 0) { "La plantilla debe estar en orientación original" }
+                    val stripper = com.tom_roush.pdfbox.text.PDFTextStripperByArea()
+                    stripper.sortByPosition = true
+                    // Coordinates normalized to the coach's reference page, not exercise values.
+                    val xs = floatArrayOf(16f,128f,248f,369f,490f,622f,752f)
+                    val ys = floatArrayOf(244f,293f,405f,480f,580f,690f,743f,794f)
+                    fun region(name: String, x: Float, y: Float, right: Float, bottom: Float) {
+                        stripper.addRegion(name, android.graphics.RectF(x*w/768f,y*h/1024f,right*w/768f,bottom*h/1024f))
+                    }
+                    region("header",0f,0f,768f,116f)
+                    region("warmup",0f,795f,768f,1024f)
+                    for (r in 0..6) for (c in 0..5) region("r"+r+"c"+c,xs[c],ys[r],xs[c+1],ys[r+1])
+                    stripper.extractRegions(page)
+                    fun cell(name: String) = stripper.getTextForRegion(name).replace(Regex("""\s+""")," ").trim()
+                    val header = cell("header")
+                    val month = Regex("""(?i)(ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)\s+(\d{4})""").find(header)?.value ?: error("No se reconoce mes y año")
+                    val between = Regex("""(?i)(\d+)\s*MIN\s+ENTRE\s+EJERCICIOS""").find(header)?.groupValues?.get(1)?.toInt()?.times(60) ?: error("No se reconoce descanso entre ejercicios")
+                    val seriesPattern = Regex("""(?i)(\d+)\s*SER\s*/\s*(?:(\d+)\s*(MOV|DOM|REP|SEG|["”″])\s*/\s*)?(\d+)\s*MIN""")
+                    val blockPattern = Regex("""(?i)\(\s*X\s*(\d+)\s*/\s*(\d+)\s*MIN\s*\)""")
+                    val orderPattern = Regex("""\(\s*(\d+)\s*[º°o]\s*\)""", RegexOption.IGNORE_CASE)
+                    fun parse(raw: String, order: Int): JSONObject {
+                        val m = seriesPattern.find(raw) ?: error("No se reconocen las series: "+raw)
+                        val blocks = blockPattern.find(raw)
+                        val name = orderPattern.replace(raw.substring(0,m.range.first),"").trim(' ','-')
+                        require(name.isNotBlank()) { "Ejercicio sin nombre" }
+                        val unit = m.groupValues[3].uppercase()
+                        val amount = m.groupValues[2].toIntOrNull()
+                        val timed = unit in listOf("SEG","\"","”","″")
+                        return JSONObject().put("name",name).put("order",order)
+                            .put("sets",m.groupValues[1].toInt()).put("amount",amount ?: 1)
+                            .put("mode",if(timed) "Tiempo" else "Repeticiones")
+                            .put("rest",m.groupValues[4].toInt()*60).put("between",between)
+                            .put("blocks",blocks?.groupValues?.get(1)?.toInt() ?: 1)
+                            .put("blockRest",(blocks?.groupValues?.get(2)?.toInt() ?: 0)*60)
+                            .put("instructions",raw).put("requiresReview",amount == null || name.contains("CONTRASTES",true) || (raw.contains(Regex("""(?i)\bX\s*\d+""")) && blocks == null))
+                    }
+                    fun add(name: String, items: List<JSONObject>) {
+                        if(items.isEmpty()) return
+                        val sorted = items.sortedBy { it.optInt("order") }
+                        require(sorted.map { it.optInt("order") } == (1..sorted.size).toList()) { "Orden incompleto o duplicado: "+name }
+                        incoming.put(JSONObject().put("id",java.util.UUID.randomUUID().toString()).put("name",month+" · "+name).put("exercises",JSONArray(sorted)).put("sourceTemplate","coach-table"))
+                    }
+                    for(r in 0..6) {
+                        val day = cell("r"+r+"c0")
+                        val items = mutableListOf<JSONObject>()
+                        for(c in 1..5) {
+                            val raw = cell("r"+r+"c"+c)
+                            if(raw.isBlank()) continue
+                            val markers = orderPattern.findAll(raw).toList()
+                            require(markers.isNotEmpty()) { "Celda no reconocida: "+raw }
+                            for(i in markers.indices) {
+                                val end = if(i+1<markers.size) markers[i+1].range.first else raw.length
+                                items.add(parse(raw.substring(markers[i].range.first,end),markers[i].groupValues[1].toInt()))
+                            }
+                        }
+                        if(items.isNotEmpty()) {
+                            require(day.contains(Regex("""\d+"""))) { "Fecha no reconocida: "+day }
+                            add(day,items)
+                        }
+                    }
+                    val warm = cell("warmup")
+                    if(warm.contains("CALENTAMIENTO",true)) {
+                        val body = warm.substringAfter(":")
+                        val items = mutableListOf<JSONObject>()
+                        var start = 0
+                        for(m in seriesPattern.findAll(body)) {
+                            items.add(parse(body.substring(start,m.range.last+1),items.size+1))
+                            start = m.range.last+1
+                        }
+                        require(items.isNotEmpty()) { "Calentamiento no reconocido" }
+                        add("CALENTAMIENTO OPCIONAL · "+(pageIndex+1),items)
+                    }
+                }
+            } finally { document.close() }
+            require(incoming.length()>0) { "No se detectaron sesiones en la tabla" }
+            val preview = (0 until incoming.length()).joinToString("\n\n") { i ->
+                val p = incoming.getJSONObject(i)
+                val items = p.getJSONArray("exercises")
+                p.optString("name")+"\n"+(0 until items.length()).joinToString("\n\n") { j -> trainingExerciseSummary(items.getJSONObject(j)) }
+            }
+            AlertDialog.Builder(this,AlertDialog.THEME_DEVICE_DEFAULT_DARK).setTitle("Revisar PDF del entrenador")
+                .setMessage(preview).setNegativeButton("Cancelar",null).setPositiveButton("Guardar") { _,_ ->
+                    runCatching {
+                        val file = trainingStore()
+                        val existing = if(file.exists()) JSONArray(file.readText()) else JSONArray()
+                        if(file.exists()) file.copyTo(File(filesDir,"vorkan-training-backup-"+System.currentTimeMillis()+".json"))
+                        for(i in 0 until incoming.length()) {
+                            val p = incoming.getJSONObject(i)
+                            if((0 until existing.length()).none { j -> existing.getJSONObject(j).optString("name")==p.optString("name") && existing.getJSONObject(j).optJSONArray("exercises")?.toString()==p.optJSONArray("exercises")?.toString() }) existing.put(p)
+                        }
+                        val atomic = android.util.AtomicFile(file)
+                        val stream = atomic.startWrite()
+                        try { stream.write(existing.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) } catch(e: Exception) { atomic.failWrite(stream); throw e }
+                        showSavedTrainingPlans()
+                    }.onFailure { Toast.makeText(this,"No se guardó: "+it.message,Toast.LENGTH_LONG).show() }
+                }.show()
+        } catch(e: Exception) {
+            AlertDialog.Builder(this,AlertDialog.THEME_DEVICE_DEFAULT_DARK).setTitle("Revisar plantilla del entrenador").setMessage(e.message ?: "No se pudo leer el PDF").setPositiveButton("Cerrar",null).show()
+        }
     }
 
     private fun importTrainingPdf(uri: Uri) {
@@ -490,7 +591,6 @@ class MainActivity : ComponentActivity() {
             val text = try {
                 com.tom_roush.pdfbox.text.PDFTextStripper().apply { sortByPosition = true }.getText(document)
             } finally { document.close() }
-            if (importCoachPdf(text)) return
             if (text.isBlank()) {
                 AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                     .setTitle("PDF sin texto reconocible")
@@ -1557,8 +1657,8 @@ class MainActivity : ComponentActivity() {
             setTextColor(Color.WHITE)
             textSize = 13f
         })
-        root.addView(action("IMPORTAR PDF DEL ENTRENADOR", accentColor, backgroundColor) {
-            selectTrainingPdf.launch(arrayOf("application/pdf"))
+        root.addView(action("IMPORTAR MIS ENTRENAMIENTOS", accentColor, backgroundColor) {
+            selectCoachPdf.launch(arrayOf("application/pdf"))
         }, LinearLayout.LayoutParams(-1, dp(70)).apply { bottomMargin = dp(16) })
         root.addView(action("▤  IMPORTAR ENTRENAMIENTO PDF", accentColor, backgroundColor) {
             selectTrainingPdf.launch(arrayOf("application/pdf"))
